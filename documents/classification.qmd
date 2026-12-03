@@ -1,0 +1,137 @@
+---
+title: "Parts Classifiction"
+format: html
+---
+
+Demand Patterns
+
+Compared with other 'normal' stock keeping units (e.g. consumer electronics) the demand for spare parts follows a number of very different patterns. While a small number of parts show frequent and relatively 'stable' demand this is not the case for the majority of parts. This majority of parts is typically made of so called 'slow-movers' which are parts that show relatively seldom positive demand and/or where demand, once it occurs, may be hugely variable. Although these items contribute only little to total revenues they may account for up to 60% of the total inventory value and are normally the parts with the highest obsolescence risk.[@syntetos_babai_altay_2012, p. 2103]
+
+Syntetos, Boylan, and Croston [@syntetos_boylan_croston_2005, p.500] have outlined a way to categorize demand patterns into four classes. The purpose of this classification is to assign appropriate forecasting methods to each class. In my view this categorization proves very useful for spare parts business. It uses threshold values of CV2 = 0.49 and IDI = 1.32 (CV2 is the squared coefficient of variation of positive demands and IDI the average interval between positive demands) and groups parts - based on these threshold values - into four classes.
+
+![](images/SBC_Classification.png)
+
+Please note that an important group is missing in the portfolio of Syntetos, Boylan, and Croston. So called one-timers - parts that that have moved only once in the periods under investigation.
+
+A typical automotive national spare parts warehouse might for example show the following metrics per class (looking to a window of 12 months):
+
+```{r echo=FALSE,message=FALSE,warning=FALSE}
+class_metrics <- tibble::tibble(
+  Class = c("Smooth", "Intermittent", "Erratic", "Lumpy", "One-Timer"),
+  'Percentage of Parts' = c(15, 60, 5, 5, 15),
+  'Percentage of Yearly Demand Qty' = c(85, 10, 2, 2, 1),
+  'Percentage of Yearly Orderlines' = c(75, 15, 4, 4, 2)
+)
+
+knitr::kable(class_metrics)
+```
+
+While the numbers might look different for markets, industries etc. the big picture will mostly look very much the same:
+
+On the one side there is a small number of parts that shows stable and predictable demand patterns. It accounts for a large share in demand/orderlines.
+
+On the other side we find a large group of parts that accounts for a small fraction of demand/orderlines. This groups presents a challenge to inventory management due to its unstable demand patterns.
+
+## IDI (Inter-Demand Interval)
+
+In intermittent demand forecasting and inventory classification, **IDI (Inter-Demand Interval)**—also frequently called **ADI (Average Demand Interval)**—is calculated **by dividing the total number of time periods by the number of non-zero demand periods** (or taking the average number of periods between consecutive non-zero demand events).
+
+------------------------------------------------------------------------
+
+**1. Standard Formula (Average IDI / ADI)**
+
+When classifying demand patterns (such as in the Syntetos-Boylan framework), IDI measures the average time elapsed between two successive demand occurrences:
+
+\\(\\text{IDI}=\\frac{\\text{Total\\ Number\\ of\\ Periods\\ }(N)}{\\text{Number\\ of\\ Non-Zero\\ Demand\\ Periods\\ }(n)}\\)
+
+*(Equivalently, it is the mean of the individual intervals between non-zero demands: \\(\\text{IDI} = \\frac{\\sum\_{i=1}\^{n} t_i}{n}\\), where \\(t\_{i}\\) is the number of periods elapsed since the previous demand).*
+
+**Example Calculation**
+
+Consider a 7-week demand history: **`[1, 0, 0, 4, 0, 1, 2]`**
+
+-   **Using total periods:** There are 7 total periods and 4 periods with non-zero demand (`1, 4, 1, 2`):\
+    \$\text{IDI}=\frac{7}{4}=1.75\$
+
+-   **Using interval counts:** Counting the steps between each non-zero demand gives intervals of `3` (from week 1 to week 4), `2` (week 4 to week 6), and `1` (week 6 to week 7). Taking the average gives: $\text{IDI}=\frac{3+2+1}{3}=2.0$\
+    *(Note: In statistical packages like R's `tsintermittent`, the interval before the very first observed demand—here `1`—is also included, giving (1 + 3 + 2 + 1) / 4 = 1.75, which matches the \\(\\frac{N}{n}\\) formula.)*
+
+------------------------------------------------------------------------
+
+**2. Dynamic Estimation (Croston's Method)**
+
+When forecasting future inter-demand arrival times rather than just summarizing historical data, **Croston's Method** updates the IDI estimate (\\(P\_{t}\\)) using exponential smoothing only during periods where demand occurs (\\(Y_t \> 0\\)): \[[1](https://www.google.com/goto?url=CAESsgEBxCJF1-x3jAjj2F4aimhI9FWR57fH8q_qIypY3oPBeh02LPB9xbsRHQtdQbhPCWwvr_FaqLy2MC51Z8UEdUeDpfxTnERfMsBI7Q3XEIcWzb2XukxqsXNJEmmYzHBSw2de1RPCTw-YqoWKshlU8UFysJ9O9ooeiQaNKFtuVaBQY0vvOWyLtlkrIYke1I3Zs07fbmcrValeMWUvGqF0LI6xEWBkW9jzaTNM8dG5gs15aFgF)\]
+
+\\(P\_{t}=\\alpha \\cdot q+(1-\\alpha )\\cdot P\_{t-1}\\)
+
+-   **\\(P\_{t}\\)** = Smoothed inter-demand interval estimate at period t
+
+-   **q** = Number of periods elapsed since the last non-zero demand
+
+-   **α** = Smoothing parameter (between 0 and 1)
+
+-   If demand is zero (\\(Y_t = 0\\)), the estimate remains unchanged (\\(P_t = P\_{t-1}\\)).
+
+------------------------------------------------------------------------
+
+**How IDI is Used in Demand Classification**
+
+Together with the **Squared Coefficient of Variation (CV²)** of non-zero demand sizes, an IDI threshold of **1.32** is used to categorize inventory items:
+
+-   **IDI \< 1.32:** Smooth or Erratic demand (regular arrivals)
+
+-   **IDI ≥ 1.32:** Intermittent or Lumpy demand (sporadic arrivals)
+
+## CV2 - Squared Coefficient of Variation
+
+In intermittent demand forecasting, **CV² (the squared coefficient of variation) is calculated by dividing the variance of the non-zero demand sizes by the square of their mean**.
+
+Zero-demand periods are excluded from this calculation because demand frequency is already captured separately by the Average Inter-Demand Interval (ADI).
+
+**Formula**
+
+\\(CV\^{2}=\\left(\\frac{\\sigma }{\\mu }\\right)\^{2}=\\frac{\\sigma \^{2}}{\\mu \^{2}}\\)
+
+Where:
+
+-   **σ² (Variance):** The variance of only the non-zero demand values (\\(\\frac{1}{N} \\sum\_{i=1}\^{N} (x_i - \\mu)\^2\\), or using N-1 for sample variance).
+
+-   **μ (Mean):** The average of only the non-zero demand values (\\(\\frac{1}{N} \\sum\_{i=1}\^{N} x_i\\)).
+
+-   **N:** The total count of periods where demand was greater than zero. \[[1](https://www.google.com/goto?url=CAEScQHEIkXXIBnSG9oN2-iSCmLU03kem8ad3Bf4b_xu_6pv8wr_BZzelEDSHJ826iOSPkvhr0XTQKkmd0wTqO4PL4HDXbQVzBioMJ1kDiqD8e_FempxGZBnX6YiDJ5tLAWq14S7Zizl3xkK1iO2i4wkatxT), [2](https://www.google.com/goto?url=CAESdAHEIkXXhRwo5vn4_Pz_V4L9D5g5MIU2z1nBXApgt-3ww7t7bfFpho5dnGkaEz-BlYOSC6-C8bGV7tky2C_uIGnww0dVPj026g4cvJr7GWn_6CWPrNcPt0zsPBqWJ9nWYWRxFn39VxhLFUlGZrBPNbAFdK4L)\]
+
+**Step-by-Step Example**
+
+Suppose you have a 6-month demand history: **`[0, 10, 0, 0, 14, 6]`**
+
+1.  **Filter out the zeros:** Keep only the non-zero demand periods: `[10, 14, 6]` (N = 3).
+
+2.  **Calculate the mean (μ):**\
+    \\(\\mu =\\frac{10+14+6}{3}=10\\)
+
+3.  **Calculate the variance (σ²):**
+
+    -   Population variance: \\(\\frac{(10-10)\^2 + (14-10)\^2 + (6-10)\^2}{3} = \\frac{0 + 16 + 16}{3} = 10.67\\)
+
+    -   *(Note: Standard frameworks like Syntetos–Boylan typically use population variance, though some software packages like R's `tsintermittent` use sample variance with N-1, which would yield 16 here).*
+
+4.  **Divide variance by the squared mean (μ²):**\
+    \\(CV\^{2}=\\frac{10.67}{10\^{2}}=\\frac{10.67}{100}=0.1067\\)
+
+**How It Is Used**
+
+Along with **ADI**, **CV²** classifies items into the [**Syntetos–Boylan–Croston demand matrix**](https://www.google.com/goto?url=CAESZgHEIkXXS5NSXI3zB1Pu5hds6aslRmCw6fPI2mbEb-sPlaAbxIwJXMERKlbZqIX5vd5MW69zrR33K1kxMnHZouQjmG8gA68lMT_L_Sx6Yv0XJF7Ox_si6K5nU4jlWZm8P_tSpEMdgw) using a standard cutoff of **0.49**:
+
+-   **CV² \< 0.49:** Demand sizes are relatively consistent (**Smooth** or **Intermittent**).
+
+-   **CV² ≥ 0.49:** Demand sizes fluctuate heavily (**Erratic** or **Lumpy**).
+
+## Realization in R
+
+In the R function classify_parts_rolling the calculation of IDI and CV2 is realized on a rolling basis for a number of months (standard is 12). The calculation is imagined to run at months end and will therefore include the current month and the the previous 11 months in the standard form. The results - IDI, CV2 and corresponding Syntetos-Boylan Class - will be stored in separate columns for the current month (in the row of the current month).
+
+Let us take an example:
+
+For **part 00008968** demand is **(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1)** for control periods 2:13.
+
+That gives us an **IDI** of **6** and a **CV2** of **0**. The **class** is accordingly **Intermittent**.
