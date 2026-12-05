@@ -111,6 +111,11 @@ forecasting_demand <- function(
   part <- df_classified[["Part"]]
   period <- df_classified[["Control_Period"]]
   y <- as.numeric(df_classified[["Demand"]])
+  lines <- as.numeric(df_classified[["Lines"]])
+  idi <- as.numeric(df_classified[["IDI"]])
+  cv2 <- as.numeric(df_classified[["CV2"]])
+  class_sbc <- df_classified[["Class_SBC"]]
+  class_sbc_dominant <- df_classified[["Class_SBC_Dominant"]]
 
   if (anyNA(y)) {
     stop("Demand must not contain missing values")
@@ -198,12 +203,17 @@ forecasting_demand <- function(
     Part = part,
     Control_Period = period,
     Demand = y,
-    ets_fitted = fit_ets,
-    ets_resid = y - fit_ets,
-    naive_fitted = fit_naive,
-    naive_resid = y - fit_naive,
-    croston_fitted = fit_croston,
-    croston_resid = y - fit_croston,
+    Lines = lines,
+    Ets_Fitted = fit_ets,
+    Ets_Resid = y - fit_ets,
+    Naive_Fitted = fit_naive,
+    Naive_Resid = y - fit_naive,
+    Croston_Fitted = fit_croston,
+    Croston_Resid = y - fit_croston,
+    IDI = idi,
+    CV2 = cv2,
+    Class_SBC = class_sbc,
+    Class_SBC_Dominant = class_sbc_dominant,
     stringsAsFactors = FALSE
   )
   tibble::as_tibble(out)

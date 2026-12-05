@@ -1,0 +1,525 @@
+---
+title: "Demand Forecasting Methods: Naive, ETS and Croston"
+date: 2026-12-04
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-summary: "Show code"
+    embed-resources: true
+    df-print: kable
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+# forecasting_demand.R must lie in the same folder as this document.
+source(
+  "~/Documents/Projects/SimulationInventoryManagement/scripts/forecasting_demand.R"
+)
+library(ggplot2)
+
+fmt <- function(x, d = 3) {
+  ifelse(is.na(x), "NA", formatC(x, format = "f", digits = d))
+}
+```
+
+# Introduction and notation
+
+The function `forecasting_demand()` produces three one-step-ahead forecasts for
+every part and period: Naive, ETS (simple exponential smoothing) and Croston.
+Each forecast for period $t$ uses only the demand up to period $t-1$, so the
+fitted values show how well a method would have predicted the past.
+
+The input holds one row per part and period, with the columns `Part`,
+`Control_Period` and `Demand`. The output keeps that layout and adds a fitted
+value and a residual per method.
+
+| Symbol | Meaning |
+|---|---|
+| $t = 1, \dots, n$ | Period index within one part (the sorted `Control_Period`) |
+| $y_t$ | Demand in period $t$ |
+| $\hat{y}_t$ | Fitted value: the forecast for period $t$, made at the end of period $t-1$ |
+| $e_t$ | Residual, $e_t = y_t - \hat{y}_t$ |
+| $\alpha$ | ETS smoothing parameter (`ets_alpha`) |
+| $\alpha_d,\ \alpha_i$ | Croston smoothing parameters for demand size and interval (`croston_demand_param`, `croston_interval_param`) |
+
+: Notation {tbl-colwidths="[25,75]"}
+
+The residual is defined the same way for all three methods:
+
+$$
+e_t = y_t - \hat{y}_t
+$$
+
+A positive residual means the method forecast too little, a negative one too
+much. All methods start from the first period's demand $y_1$, so period 1 has
+no forecast (`NA`) and every part is handled independently.
+
+# Naive method
+
+The naive forecast for the next period is simply the last observed demand. It
+has no parameters and needs no history beyond one period.
+
+$$
+\hat{y}_t = y_{t-1}, \qquad t = 2, \dots, n
+$$
+
+The first period gets no forecast because there is no previous value.
+
+**Example.** A part with the demands 4, 0, 0, 6 in periods 1 to 4:
+
+```{r}
+#| label: tbl-naive
+#| tbl-cap: "Naive forecast for a short example part"
+ex_naive <- forecasting_demand(
+  data.frame(Part = "A", Control_Period = 1:4, Demand = c(4, 0, 0, 6))
+)
+data.frame(
+  `Period t` = ex_naive$Control_Period,
+  `Demand y_t` = ex_naive$Demand,
+  `Forecast` = fmt(ex_naive$naive_fitted, 0),
+  `Residual e_t` = fmt(ex_naive$naive_resid, 0),
+  check.names = FALSE
+)
+```
+
+::: {.callout-tip title="Strengths"}
+Transparent, instant to compute and reacts fully to every change in level. It
+is the standard benchmark: a method that cannot beat naive adds no value.
+:::
+
+::: {.callout-warning title="Weaknesses"}
+It treats every observation as the new truth, so random noise passes straight
+into the forecast. For intermittent demand this is especially poor: after a
+zero period it forecasts zero, after a spike it forecasts the spike. The result
+is large errors in both directions and a forecast that is useless for stock
+planning, because it is almost always either zero or too high.
+:::
+
+# ETS: simple exponential smoothing
+
+ETS forecasts the next period with a smoothed level: a weighted average of all
+past demands in which recent periods count most. The function uses the
+ETS(A,N,N) model (additive error, no trend, no seasonality), which is the same
+as simple exponential smoothing.
+
+## Formulas
+
+The level starts at the first demand. After each period it moves a fraction
+$\alpha$ toward the new observation:
+
+$$
+\ell_1 = y_1
+$$
+
+$$
+\ell_t = \alpha \, y_t + (1-\alpha)\, \ell_{t-1}, \qquad t = 2, \dots, n
+$$
+
+The forecast for a period is the level at the end of the period before:
+
+$$
+\hat{y}_t = \ell_{t-1}, \qquad t = 2, \dots, n
+$$
+
+The same update can be written in error-correction form. It shows that the
+level is corrected by a share $\alpha$ of the latest forecast error:
+
+$$
+\ell_t = \ell_{t-1} + \alpha \, e_t
+$$
+
+Because $\ell_1 = y_1$, the forecast for period 2 equals $y_1$, exactly like
+the naive forecast. From period 3 on the two methods differ.
+
+## Why "exponential"
+
+Unrolling the recursion shows the weight each past demand receives in the
+forecast:
+
+$$
+\hat{y}_{t+1} = \sum_{k=0}^{t-2} \alpha (1-\alpha)^k \, y_{t-k} \; + \; (1-\alpha)^{t-1} y_1
+$$
+
+The weights fall geometrically with age. The first demand $y_1$ keeps the
+remaining weight, which shrinks toward zero as history grows.
+
+```{r}
+#| label: fig-weights
+#| fig-cap: "Weight of past demands in the ETS forecast for different values of alpha"
+#| fig-height: 3.5
+w <- expand.grid(age = 0:11, alpha = c(0.1, 0.2, 0.4))
+w$weight <- w$alpha * (1 - w$alpha)^w$age
+ggplot(w, aes(age, weight, colour = factor(alpha))) +
+     geom_line() +
+     geom_point() +
+     scale_x_continuous(breaks = 0:11) +
+     labs(
+          x = "Age of the demand (periods back, 0 = latest)",
+          y = "Weight in forecast",
+          colour = "alpha"
+     ) +
+     theme_minimal()
+```
+
+With $\alpha = 0.2$ the latest demand gets 0.20, the one before 0.16, then
+0.128, 0.102 and 0.082.
+
+## Choosing $\alpha$
+
+| $\alpha$ | Behaviour | Typical use |
+|---|---|---|
+| 0.05–0.15 | Very smooth, slow to react; long memory | Stable demand with a lot of noise |
+| 0.2–0.3 | Balanced; the default is 0.2 | Most spare-part and component demand |
+| 0.4–0.6 | Fast reaction, more noise in the forecast | Demand with frequent level shifts |
+| close to 1 | Almost identical to naive | Rarely sensible |
+
+: Effect of the smoothing parameter
+
+## Example
+
+A part with steady demand of 20, 24, 22, 27, 25 and $\alpha = 0.2$:
+
+```{r}
+#| label: tbl-ets
+#| tbl-cap: "ETS forecast with alpha = 0.2"
+ex_ets <- forecasting_demand(
+  data.frame(Part = "B", Control_Period = 1:5, Demand = c(20, 24, 22, 27, 25)),
+  ets_alpha = 0.2
+)
+level <- c(ex_ets$ets_fitted[-1], NA) # level after period t = forecast for t + 1
+level[nrow(ex_ets)] <- 0.2 * ex_ets$Demand[5] + 0.8 * ex_ets$ets_fitted[5]
+data.frame(
+  `Period t` = ex_ets$Control_Period,
+  `Demand y_t` = ex_ets$Demand,
+  `Forecast` = fmt(ex_ets$ets_fitted, 2),
+  `New level l_t` = fmt(level, 2),
+  `Residual e_t` = fmt(ex_ets$ets_resid, 2),
+  check.names = FALSE
+)
+```
+
+In period 2 the level moves from 20 to $20 + 0.2 \times 4 = 20.8$. The forecast
+climbs slowly toward the new demand level of about 25 instead of jumping with
+every value.
+
+::: {.callout-tip title="Strengths"}
+Smooths out noise, is simple to explain and has one parameter. It works well
+when demand occurs in most periods.
+:::
+
+::: {.callout-warning title="Weaknesses"}
+For intermittent demand it decays after each zero period and jumps after each
+demand. The forecast is therefore highest just after a demand and lowest just
+before the next one, which is the wrong way round for stock planning. It also
+has no notion of trend or seasonality.
+:::
+
+# Croston's method (with SBA and SBJ)
+
+Croston splits intermittent demand into two parts: how much is demanded when
+demand occurs (the size), and how many periods pass between demands (the
+interval). It smooths each part separately and forecasts the demand per period
+as size divided by interval.
+
+The key difference from ETS: both estimates are updated only in periods with
+demand. Zero periods leave the forecast unchanged, so it no longer decays
+between demands.
+
+## Formulas
+
+Let $z$ be the smoothed demand size and $p$ the smoothed interval. Both start
+in period 1, which counts as a demand occurrence:
+
+$$
+z_1 = y_1, \qquad p_1 = 1
+$$
+
+In every later period $t$, with $q_t$ = the number of periods since the
+previous occurrence:
+
+$$
+\text{if } y_t > 0: \quad
+z_t = \alpha_d \, y_t + (1-\alpha_d)\, z_{t-1}, \qquad
+p_t = \alpha_i \, q_t + (1-\alpha_i)\, p_{t-1}
+$$
+
+$$
+\text{if } y_t = 0: \quad z_t = z_{t-1}, \qquad p_t = p_{t-1}
+$$
+
+The forecast for the next period is the demand rate per period, scaled by a
+bias-correction factor $c$:
+
+$$
+\hat{y}_{t+1} = c \cdot \frac{z_t}{p_t}
+$$
+
+With the classic method ($c = 1$) the forecast for period 2 is
+$y_1 / 1 = y_1$, the same as naive and ETS.
+
+## Bias correction: SBA and SBJ
+
+The ratio of two smoothed estimates is not an unbiased estimate of the true
+ratio. Classic Croston therefore over-forecasts systematically, and more so the
+larger $\alpha_i$ is. Two published corrections multiply the forecast by a
+factor slightly below 1:
+
+| Variant (`croston_type`) | Factor $c$ | $c$ with $\alpha_i = 0.2$ |
+|---|---|---|
+| `"croston"` (classic, Croston 1972) | $1$ | 1.000 |
+| `"sba"` (Syntetos–Boylan approximation, 2005) | $1 - \alpha_i / 2$ | 0.900 |
+| `"sbj"` (Shale–Boylan–Johnston, 2006) | $1 - \alpha_i / (2 - \alpha_i)$ | 0.889 |
+
+: Croston variants and their bias-correction factor
+
+The function's default is `"sbj"`. Because the factor also applies from the
+start, the period-2 forecast with SBA or SBJ is $c \times y_1$, slightly below
+the naive value.
+
+## Example
+
+A part with demand in periods 1, 4, 6, 10 and 12 (sizes 4, 6, 3, 5, 2; zero
+otherwise) and $\alpha_d = \alpha_i = 0.2$. The table lists only the periods
+with demand, where $z$ and $p$ change:
+
+```{r}
+#| label: tbl-croston
+#| tbl-cap: "Croston updates in the periods with demand (classic method)"
+y_ex <- c(4, 0, 0, 6, 0, 3, 0, 0, 0, 5, 0, 2)
+
+# Step-by-step trace of z and p (same recursion as forecasting_demand())
+croston_trace <- function(y, a_d = 0.2, a_i = 0.2) {
+  z <- y[1]
+  p <- 1
+  last <- 1
+  rows <- list(data.frame(t = 1, y = y[1], q = NA, z = z, p = p))
+  for (t in seq_along(y)[-1]) {
+    if (y[t] != 0) {
+      q <- t - last
+      z <- a_d * y[t] + (1 - a_d) * z
+      p <- a_i * q + (1 - a_i) * p
+      last <- t
+      rows[[length(rows) + 1]] <- data.frame(
+        t = t,
+        y = y[t],
+        q = q,
+        z = z,
+        p = p
+      )
+    }
+  }
+  do.call(rbind, rows)
+}
+
+tr <- croston_trace(y_ex)
+data.frame(
+  `Period t` = tr$t,
+  `Demand y_t` = tr$y,
+  `Interval q_t` = ifelse(is.na(tr$q), "start", tr$q),
+  `Size z_t` = fmt(tr$z),
+  `Interval p_t` = fmt(tr$p),
+  `Rate z_t / p_t` = fmt(tr$z / tr$p),
+  check.names = FALSE
+)
+```
+
+In period 4 the size moves from 4 to $0.2 \times 6 + 0.8 \times 4 = 4.4$ and the
+interval from 1 to $0.2 \times 3 + 0.8 \times 1 = 1.4$. The forecast for
+periods 5 and 6 is $4.4 / 1.4 = 3.143$. With SBJ every forecast is multiplied
+by 0.889, so 3.143 becomes 2.794.
+
+::: {.callout-note title="Effect of the start values"}
+Starting with $p_1 = 1$ treats period 1 as if demand occurred every period. The
+interval estimate needs several occurrences to grow toward the true value (here
+about 2.75 periods). Early forecasts are therefore too high: 4.0 at the start,
+against an actual average of 1.67 per period over the 12 periods.
+:::
+
+::: {.callout-tip title="Strengths"}
+Built for intermittent demand. The forecast stays stable through zero periods
+and reflects the average rate, which is what safety-stock and reorder-point
+calculations need.
+:::
+
+::: {.callout-warning title="Weaknesses"}
+It never forecasts zero, so it cannot signal that a part has become obsolete;
+the forecast simply stays at its last value. It reacts slowly when demand stops
+altogether. Classic Croston is biased upward, which SBA and SBJ largely
+correct. It needs some demand history before the interval estimate is reliable.
+:::
+
+# Side-by-side comparison
+
+On the intermittent example part, Croston SBJ has the smallest error and the
+steadiest forecast; naive has the largest error. All three methods use the same
+12 periods of demand and smoothing parameters of 0.2.
+
+```{r}
+#| label: fig-comparison
+#| fig-cap: "Demand (bars) and one-step-ahead forecasts for the example part, units per period"
+#| fig-height: 4.5
+df_ex <- data.frame(Part = "C", Control_Period = seq_along(y_ex), Demand = y_ex)
+res <- lapply(c("croston", "sba", "sbj"), function(ty) {
+  forecasting_demand(df_ex, croston_type = ty)
+})
+names(res) <- c("croston", "sba", "sbj")
+sbj <- res$sbj
+
+long <- rbind(
+  data.frame(
+    period = sbj$Control_Period,
+    method = "Naive",
+    value = sbj$naive_fitted
+  ),
+  data.frame(
+    period = sbj$Control_Period,
+    method = "ETS",
+    value = sbj$ets_fitted
+  ),
+  data.frame(
+    period = sbj$Control_Period,
+    method = "Croston SBJ",
+    value = sbj$croston_fitted
+  )
+)
+long <- long[!is.na(long$value), ]
+long$method <- factor(long$method, levels = c("Naive", "ETS", "Croston SBJ"))
+
+ggplot() +
+  geom_col(
+    data = sbj,
+    aes(Control_Period, Demand),
+    fill = "grey80",
+    width = 0.55
+  ) +
+  geom_line(
+    data = long,
+    aes(period, value, colour = method, linetype = method, linewidth = method)
+  ) +
+  geom_point(data = long, aes(period, value, colour = method), size = 1.8) +
+  scale_colour_manual(
+    values = c(Naive = "grey45", ETS = "grey25", `Croston SBJ` = "#2f6fdb")
+  ) +
+  scale_linetype_manual(
+    values = c(Naive = "dashed", ETS = "solid", `Croston SBJ` = "solid")
+  ) +
+  scale_linewidth_manual(
+    values = c(Naive = 0.5, ETS = 0.6, `Croston SBJ` = 1.3)
+  ) +
+  scale_x_continuous(breaks = sbj$Control_Period) +
+  labs(
+    x = "Period",
+    y = "Units per period",
+    colour = NULL,
+    linetype = NULL,
+    linewidth = NULL,
+    title = "Croston SBJ gives the steadiest forecast for intermittent demand"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "top", panel.grid.minor = element_blank())
+```
+
+Naive jumps between 0 and the last spike. ETS drops in every zero period and
+jumps after each demand. Croston changes only when demand occurs and stays flat
+in between.
+
+```{r}
+#| label: tbl-errors
+#| tbl-cap: "Error measures over periods 2–12 (11 forecasts)"
+err <- function(e) {
+  e <- e[!is.na(e)]
+  c(`Mean error (bias)` = mean(e), MAE = mean(abs(e)), RMSE = sqrt(mean(e^2)))
+}
+tab <- rbind(
+  Naive = err(sbj$naive_resid),
+  ETS = err(sbj$ets_resid),
+  `Croston (classic)` = err(res$croston$croston_resid),
+  `Croston SBA` = err(res$sba$croston_resid),
+  `Croston SBJ` = err(res$sbj$croston_resid)
+)
+data.frame(
+  Method = rownames(tab),
+  round(tab, 2),
+  check.names = FALSE,
+  row.names = NULL
+)
+```
+
+MAE is the mean absolute error and RMSE the root mean squared error; lower is
+better for both. The negative mean errors show that ETS and Croston
+over-forecast this series. Part of this comes from the start values: the first
+demand (4) is well above the series average of 1.67 per period. Over a longer
+history this initial effect fades. One short series is an illustration, not
+proof: compare methods on your own parts before choosing one.
+
+# Choosing a method and using the function
+
+Use ETS for parts with demand in most periods and Croston SBJ (or SBA) for
+intermittent parts. Keep naive as the benchmark every other method has to beat.
+
+A common way to decide is the demand classification by Syntetos and Boylan. It
+uses two measures per part: ADI, the average number of periods between demands,
+and CV², the squared coefficient of variation of the non-zero demand sizes.
+
+| Demand class | ADI | CV² | Recommended method |
+|---|---|---|---|
+| Smooth | < 1.32 | < 0.49 | ETS |
+| Erratic | < 1.32 | ≥ 0.49 | ETS (consider a lower $\alpha$) |
+| Intermittent | ≥ 1.32 | < 0.49 | Croston SBA / SBJ |
+| Lumpy | ≥ 1.32 | ≥ 0.49 | Croston SBA / SBJ; expect large errors |
+
+: Demand classes (Syntetos–Boylan) and recommended method
+
+The example part above has an ADI of about 2.75 and is clearly intermittent,
+which is why Croston does best there.
+
+## Function arguments
+
+| Argument | Used by | Default | Meaning |
+|---|---|---|---|
+| `ets_alpha` | ETS | 0.2 | Smoothing of the level, $\alpha$ |
+| `croston_demand_param` | Croston | 0.2 | Smoothing of the demand size, $\alpha_d$ |
+| `croston_interval_param` | Croston | 0.2 | Smoothing of the interval, $\alpha_i$; also sets the SBA/SBJ factor |
+| `croston_type` | Croston | `"sbj"` | `"croston"`, `"sba"` or `"sbj"` |
+
+: Arguments of `forecasting_demand()`
+
+All smoothing parameters must lie strictly between 0 and 1. They are fixed,
+not estimated from the data.
+
+## Output columns
+
+The result has one row per `Part` and `Control_Period`, sorted by both:
+
+| Column | Content |
+|---|---|
+| `Part`, `Control_Period`, `Demand` | Input values |
+| `naive_fitted`, `naive_resid` | Naive forecast $\hat{y}_t$ and residual $e_t$ |
+| `ets_fitted`, `ets_resid` | ETS forecast and residual |
+| `croston_fitted`, `croston_resid` | Croston forecast (variant from `croston_type`) and residual |
+
+: Output columns of `forecasting_demand()`
+
+The first period of each part is `NA` in every fitted and residual column. From
+these columns you can compute per-part error measures (bias, MAE, RMSE) to pick
+the best method for each part.
+
+## Practical notes
+
+- **First demand is zero.** ETS and Croston then start at 0. Croston builds up
+  only from the first real demand, so its early forecasts are low.
+- **Very short history.** With only a few periods, the start value dominates
+  every method. Treat fitted values from parts with under about 6 periods with
+  care.
+- **Parts with no demand at all.** All three methods forecast 0 throughout.
+- **Obsolete parts.** Croston keeps its last forecast forever after demand
+  stops. Flag parts with a long run of zeros separately rather than relying on
+  the forecast.
